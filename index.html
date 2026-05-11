@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <title>고체연료 형상별 추력 시뮬레이션</title>
+    <style>
+        body { font-family: sans-serif; background: #f0f2f5; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .main-container { display: flex; gap: 20px; background: white; padding: 25px; border-radius: 15px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        canvas { background: #eee; border-radius: 8px; border: 2px solid #333; }
+        .controls { width: 250px; display: flex; flex-direction: column; gap: 15px; }
+        .info-box { margin-top: 20px; padding: 15px; background: #e9ecef; border-radius: 8px; width: 850px; line-height: 1.6; }
+        h2 { color: #1a1a2e; }
+        button { padding: 12px; cursor: pointer; border: none; border-radius: 6px; font-weight: bold; transition: 0.3s; }
+        .type-btn { background: #6c757d; color: white; margin-bottom: 5px; }
+        .type-btn.active { background: #007bff; }
+        .play-btn { background: #28a745; color: white; margin-top: 10px; }
+        .reset-btn { background: #dc3545; color: white; }
+    </style>
+</head>
+<body>
+
+    <h2>🔥 고체연료 그레인 형상에 따른 추력 변화</h2>
+
+    <div class="main-container">
+        <!-- 설정부 -->
+        <div class="controls">
+            <h3>형상 선택</h3>
+            <button class="type-btn active" onclick="setGrain('circle', this)">원형 (Circular)</button>
+            <button class="type-btn" onclick="setGrain('star', this)">별형 (Star)</button>
+            <button class="type-btn" onclick="setGrain('multi', this)">다중공형 (Multi-hole)</button>
+            
+            <hr w-100>
+            <button class="play-btn" id="startBtn" onclick="toggleSim()">연소 시작</button>
+            <button class="reset-btn" onclick="resetSim()">초기화</button>
+            
+            <div style="margin-top:20px;">
+                <strong>현재 추력:</strong> <span id="thrustVal">0</span> N
+            </div>
+        </div>
+
+        <!-- 시각화부 (연소 단면) -->
+        <div>
+            <h4 style="text-align:center;">연소 단면 변화</h4>
+            <canvas id="grainCanvas" width="300" height="300"></canvas>
+        </div>
+
+        <!-- 그래프부 -->
+        <div>
+            <h4 style="text-align:center;">시간-추력 그래프</h4>
+            <canvas id="chartCanvas" width="300" height="300"></canvas>
+        </div>
+    </div>
+
+    <div class="info-box" id="descBox">
+        <b>원형 (Circular):</b> 연소가 진행될수록 구멍이 커지며 연소 면적이 넓어집니다. 따라서 시간이 갈수록 추력이 증가하는 <b>점진성(Progressive)</b> 특성을 가집니다.
+    </div>
+
+    <script>
+        const grainCanvas = document.getElementById('grainCanvas');
+        const gCtx = grainCanvas.getContext('2d');
+        const chartCanvas = document.getElementById('chartCanvas');
+        const cCtx = chartCanvas.getContext('2d');
+
+        let grainType = 'circle';
+        let burnRadius = 20;
+        let isRunning = false;
+        let history = [];
+        let timer;
+
+        function setGrain(type, btn) {
+            grainType = type;
+            document.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+            btn.classList.add('active');
+            
+            const desc = {
+                circle: "<b>원형 (Circular):</b> 연소가 진행될수록 구멍이 커지며 연소 면적이 넓어집니다. 시간이 갈수록 추력이 증가하는 <b>점진성(Progressive)</b> 특성을 보입니다.",
+                star: "<b>별형 (Star):</b> 초기 연소 면적이 매우 넓어 강한 추력을 내며, 연소가 진행되어도 면적이 비교적 일정하게 유지되는 <b>중립성(Neutral)</b> 특성을 가집니다.",
+                multi: "<b>다중공형 (Multi-hole):</b> 여러 구멍이 동시에 타들어가며 면적이 급격히 변합니다. 초기 추력이 매우 높지만 구멍들이 서로 만나는 시점부터 추력이 급감합니다."
+            };
+            document.getElementById('descBox').innerHTML = desc[type];
+            resetSim();
+        }
+
+        function drawGrain() {
+            gCtx.clearRect(0, 0, 300, 300);
+            const cx = 150, cy = 150;
+            const outerR = 120;
+
+            // 전체 연료 (회색)
+            gCtx.beginPath();
+            gCtx.arc(cx, cy, outerR, 0, Math.PI * 2);
+            gCtx.fillStyle = "#555";
+            gCtx.fill();
+
+            // 연소된 빈 공간 (흰색)
+            gCtx.fillStyle = "white";
+            gCtx.globalCompositeOperation = 'destination-out';
+
+            if (grainType === 'circle') {
+                gCtx.beginPath();
+                gCtx.arc(cx, cy, burnRadius, 0, Math.PI * 2);
+                gCtx.fill();
+            } else if (grainType === 'star') {
+                drawStar(cx, cy, 5, burnRadius + 20, burnRadius);
+            } else if (grainType === 'multi') {
+                const offsets = [[-40,-40], [40,-40], [-40,40], [40,40], [0,0]];
+                offsets.forEach(off => {
+                    gCtx.beginPath();
+                    gCtx.arc(cx + off[0], cy + off[1], burnRadius/1.5, 0, Math.PI * 2);
+                    gCtx.fill();
+                });
+            }
+            gCtx.globalCompositeOperation = 'source-over';
+        }
+
+        function drawStar(cx, cy, spikes, outer, inner) {
+            let rot = Math.PI / 2 * 3;
+            let x = cx;
+            let y = cy;
+            let step = Math.PI / spikes;
+
+            gCtx.beginPath();
+            gCtx.moveTo(cx, cy - outer);
+            for (let i = 0; i < spikes; i++) {
+                x = cx + Math.cos(rot) * outer;
+                y = cy + Math.sin(rot) * outer;
+                gCtx.lineTo(x, y);
+                rot += step;
+
+                x = cx + Math.cos(rot) * inner;
+                y = cy + Math.sin(rot) * inner;
+                gCtx.lineTo(x, y);
+                rot += step;
+            }
+            gCtx.lineTo(cx, cy - outer);
+            gCtx.closePath();
+            gCtx.fill();
+        }
+
+        function calculateThrust() {
+            // 형상별 면적 증가율 모사
+            if (grainType === 'circle') return burnRadius * 2;
+            if (grainType === 'star') return 150; // 비교적 일정
+            if (grainType === 'multi') return (120 - burnRadius) > 30 ? burnRadius * 4 : (120 - burnRadius) * 2;
+            return 0;
+        }
+
+        function drawChart() {
+            cCtx.clearRect(0, 0, 300, 300);
+            cCtx.beginPath();
+            cCtx.moveTo(20, 280);
+            cCtx.lineTo(280, 280); // X축
+            cCtx.moveTo(20, 280);
+            cCtx.lineTo(20, 20);  // Y축
+            cCtx.stroke();
+
+            cCtx.beginPath();
+            cCtx.strokeStyle = "red";
+            cCtx.lineWidth = 2;
+            history.forEach((val, i) => {
+                const x = 20 + (i * 5);
+                const y = 280 - (val / 1.5);
+                if (i === 0) cCtx.moveTo(x, y);
+                else cCtx.lineTo(x, y);
+            });
+            cCtx.stroke();
+            cCtx.strokeStyle = "black";
+        }
+
+        function toggleSim() {
+            if (isRunning) {
+                clearInterval(timer);
+                document.getElementById('startBtn').innerText = "연소 시작";
+            } else {
+                timer = setInterval(() => {
+                    if (burnRadius < 110) {
+                        burnRadius += 0.5;
+                        const thrust = calculateThrust();
+                        history.push(thrust);
+                        document.getElementById('thrustVal').innerText = Math.round(thrust * 10);
+                        drawGrain();
+                        drawChart();
+                    } else {
+                        clearInterval(timer);
+                    }
+                }, 50);
+                document.getElementById('startBtn').innerText = "일시 정지";
+            }
+            isRunning = !isRunning;
+        }
+
+        function resetSim() {
+            clearInterval(timer);
+            isRunning = false;
+            burnRadius = 20;
+            history = [];
+            document.getElementById('startBtn').innerText = "연소 시작";
+            document.getElementById('thrustVal').innerText = "0";
+            drawGrain();
+            drawChart();
+        }
+
+        drawGrain();
+        drawChart();
+    </script>
+</body>
+</html>
